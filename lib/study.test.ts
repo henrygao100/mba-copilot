@@ -4,7 +4,11 @@ import {
   AGAIN_GAP,
   MAX_DECKS,
   addDeck,
+  bulletsOf,
   deckTitle,
+  documentsIn,
+  scopeName,
+  studyFolders,
   firstTimeRight,
   isDone,
   parseDecks,
@@ -26,6 +30,7 @@ const deck = (id: string, over: Partial<Deck> = {}): Deck => ({
   title: id,
   createdAt: '2026-01-01',
   items: [item],
+  folder: '',
   ...over,
 });
 
@@ -71,11 +76,57 @@ test('adding a deck puts it first, replaces the same one and keeps only the newe
   assert.ok(!next.some((d) => d.id === `d${MAX_DECKS - 1}`));
 });
 
-test('a deck is titled by its topic, else its document, else the document count', () => {
+test('a deck is titled by what it covers, with its topic when it has one', () => {
   const when = new Date(2026, 0, 5);
-  assert.match(deckTitle('questions', ' pricing ', ['a.pdf'], when), /^Questions: pricing \(/);
-  assert.match(deckTitle('flashcards', '', ['a.pdf'], when), /^Flashcards: a\.pdf \(/);
-  assert.match(deckTitle('flashcards', '', ['a', 'b', 'c'], when), /^Flashcards: 3 documents \(/);
+  assert.match(deckTitle('questions', ' pricing ', 'Gen AI/Session 1', when), /^Questions: Gen AI\/Session 1 · pricing \(/);
+  assert.match(deckTitle('flashcards', '', 'a.pdf', when), /^Flashcards: a\.pdf \(/);
+});
+
+test('a deck from ticked documents is named by the document or the count', () => {
+  assert.equal(scopeName('', ['a.pdf']), 'a.pdf');
+  assert.equal(scopeName('', ['a', 'b', 'c']), '3 documents');
+  assert.equal(scopeName('Gen AI/Session 1', ['a', 'b']), 'Gen AI/Session 1');
+});
+
+const files = [
+  { filename: 'Gen AI/Session 10/slides.pdf' },
+  { filename: 'Gen AI/Session 2/slides.pdf' },
+  { filename: 'Gen AI/Session 2/notes/extra.pdf' },
+  { filename: 'Strategy.pdf' },
+];
+
+test('study folders are every folder holding documents, by full path, in natural order', () => {
+  assert.deepEqual(studyFolders(files), ['Gen AI', 'Gen AI/Session 2', 'Gen AI/Session 2/notes', 'Gen AI/Session 10']);
+  assert.deepEqual(studyFolders([{ filename: 'Strategy.pdf' }]), []);
+  assert.deepEqual(studyFolders([]), []);
+});
+
+test('a folder holds its own documents and those in the folders inside it, not look-alikes', () => {
+  assert.equal(documentsIn(files, 'Gen AI').length, 3);
+  assert.equal(documentsIn(files, 'Gen AI/Session 2').length, 2);
+  assert.equal(documentsIn(files, 'Gen AI/Session 1').length, 0);
+  assert.equal(documentsIn(files, 'Gen').length, 0);
+});
+
+test('slides read a title and bullets, one per line', () => {
+  const [slide] = toItems('slides', [{ title: ' Pricing ', answer: 'One\n\n Two \n', filename: 'a.pdf, b.pdf', quote: '' }]);
+  assert.equal(slide.prompt, 'Pricing');
+  assert.deepEqual(bulletsOf(slide), ['One', 'Two']);
+  assert.equal(slide.filename, 'a.pdf, b.pdf');
+  assert.equal(toItems('slides', [{ front: 'x', back: 'y' }]).length, 0);
+});
+
+test('saved slide decks are kept and titled as slides', () => {
+  const saved = deck('s', { kind: 'slides' });
+  assert.equal(parseDecks(JSON.stringify([saved]))[0].kind, 'slides');
+  assert.match(deckTitle('slides', '', 'Macroeconomics', new Date(2026, 0, 5)), /^Slides: Macroeconomics \(/);
+});
+
+test('a saved deck without a folder (an older one) reads as from ticked documents', () => {
+  const older: Partial<Deck> = deck('a');
+  delete older.folder;
+  assert.equal(parseDecks(JSON.stringify([older]))[0].folder, '');
+  assert.equal(parseDecks(JSON.stringify([deck('b', { folder: 'Gen AI' })]))[0].folder, 'Gen AI');
 });
 
 test('shuffling keeps every item exactly once', () => {

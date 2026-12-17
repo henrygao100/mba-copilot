@@ -940,7 +940,8 @@ export default function Home() {
 
           {view === 'study' && (
             <StudyPanel
-              documents={documents.filter((d) => selectedDocIds.includes(d.id))}
+              documents={documents}
+              selectedIds={selectedDocIds}
               chatModel={settings.chat_model}
               loaded={documentsLoaded}
             />

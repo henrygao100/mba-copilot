@@ -9,7 +9,18 @@ export const DECKS_KEY = 'mba-copilot:study-decks';
 /** Decks kept in a browser: saving another drops the oldest. */
 export const MAX_DECKS = 20;
 
-export type StudyKind = 'flashcards' | 'questions';
+/** Slides are stored as items too: `prompt` is the slide's title and `answer` its bullets, one per line. */
+export type StudyKind = 'flashcards' | 'questions' | 'slides';
+
+export const KIND_LABELS: Record<StudyKind, string> = {
+  flashcards: 'Flashcards',
+  questions: 'Questions',
+  slides: 'Slides',
+};
+
+/** A slide's bullets. */
+export const bulletsOf = (item: StudyItem): string[] =>
+  item.answer.split('\n').map((line) => line.trim()).filter(Boolean);
 export type Difficulty = 'recall' | 'application' | 'case';
 
 /** One flashcard (front and back) or one open-ended question (question and model answer). */
@@ -28,6 +39,8 @@ export interface Deck {
   title: string;
   createdAt: string;
   items: StudyItem[];
+  /** The folder it was written from, as its full path; '' when it came from ticked documents. */
+  folder: string;
 }
 
 /** A batch from POST /study/generate: cards use front/back, questions use question/answer. */
@@ -41,7 +54,11 @@ const text = (value: unknown): string => (typeof value === 'string' ? value.trim
 
 /** The items of an API batch in one shape; anything missing a field is left out. */
 export function toItems(kind: StudyKind, raw: readonly Record<string, unknown>[]): StudyItem[] {
-  const [promptKey, answerKey] = kind === 'flashcards' ? ['front', 'back'] : ['question', 'answer'];
+  const [promptKey, answerKey] = {
+    flashcards: ['front', 'back'],
+    questions: ['question', 'answer'],
+    slides: ['title', 'answer'],
+  }[kind];
   const items: StudyItem[] = [];
   for (const entry of raw) {
     const item = {
@@ -68,9 +85,9 @@ export function parseDecks(raw: string | null): Deck[] {
   const decks: Deck[] = [];
   for (const entry of saved) {
     if (!entry || typeof entry !== 'object') continue;
-    const { id, kind, title, createdAt, items } = entry as Record<string, unknown>;
+    const { id, kind, title, createdAt, items, folder } = entry as Record<string, unknown>;
     if (typeof id !== 'string' || !id) continue;
-    if (kind !== 'flashcards' && kind !== 'questions') continue;
+    if (kind !== 'flashcards' && kind !== 'questions' && kind !== 'slides') continue;
     if (typeof title !== 'string' || typeof createdAt !== 'string' || !Array.isArray(items)) continue;
     const kept: StudyItem[] = [];
     for (const item of items) {
@@ -85,7 +102,9 @@ export function parseDecks(raw: string | null): Deck[] {
         passageId: typeof passageId === 'string' ? passageId : '',
       });
     }
-    if (kept.length > 0) decks.push({ id, kind, title, createdAt, items: kept });
+    if (kept.length > 0) {
+      decks.push({ id, kind, title, createdAt, items: kept, folder: typeof folder === 'string' ? folder : '' });
+    }
   }
   return decks.slice(0, MAX_DECKS);
 }
@@ -95,11 +114,34 @@ export function addDeck(decks: readonly Deck[], deck: Deck): Deck[] {
   return [deck, ...decks.filter((d) => d.id !== deck.id)].slice(0, MAX_DECKS);
 }
 
-/** A deck's title: what it covers and when it was made. */
-export function deckTitle(kind: StudyKind, topic: string, documentNames: readonly string[], when: Date): string {
-  const what = topic.trim() || (documentNames.length === 1 ? documentNames[0] : `${documentNames.length} documents`);
+/** The documents of a folder: those in it and in the folders inside it. */
+export function documentsIn<T extends { filename: string }>(docs: readonly T[], folder: string): T[] {
+  return docs.filter((doc) => doc.filename.startsWith(`${folder}/`));
+}
+
+/** Every folder that holds documents (directly or in a folder inside it), by full path. */
+export function studyFolders(docs: readonly { filename: string }[]): string[] {
+  const folders = new Set<string>();
+  for (const { filename } of docs) {
+    // "A/B/file.pdf" puts a document in "A/B" and in "A".
+    for (let end = filename.lastIndexOf('/'); end > 0; end = filename.lastIndexOf('/', end - 1)) {
+      folders.add(filename.slice(0, end));
+    }
+  }
+  return [...folders].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+/** What a deck was written from, in words: the folder, one document, or a count of documents. */
+export function scopeName(folder: string, documentNames: readonly string[]): string {
+  if (folder) return folder;
+  return documentNames.length === 1 ? documentNames[0] : `${documentNames.length} documents`;
+}
+
+/** A deck's title: what it covers (and the topic, if any) and when it was made. */
+export function deckTitle(kind: StudyKind, topic: string, scope: string, when: Date): string {
+  const what = topic.trim() ? `${scope} · ${topic.trim()}` : scope;
   const date = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  return `${kind === 'flashcards' ? 'Flashcards' : 'Questions'}: ${what} (${date})`;
+  return `${KIND_LABELS[kind]}: ${what} (${date})`;
 }
 
 /** Where a study session stands. `queue` holds the item numbers still to do, first one next. */

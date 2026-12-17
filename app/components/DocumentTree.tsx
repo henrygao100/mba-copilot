@@ -502,7 +502,7 @@ export default function DocumentTree({
                 <NameInput initial={node.name} onSubmit={submitName} onCancel={() => setEditing(null)} />
               ) : (
                 <span
-                  className="text-sm font-medium text-slate-700 flex-1 truncate"
+                  className="text-sm font-medium text-slate-700 flex-1 break-words"
                   title={
                     folderDocIds.length === 0
                       ? 'Empty folder: kept in this browser until you move a document into it'
