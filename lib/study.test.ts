@@ -12,6 +12,10 @@ import {
   shuffled,
   startSession,
   toItems,
+  MAX_TOPIC_SETS,
+  addTopicSet,
+  parseTopicSets,
+  topicsKey,
   type Deck,
 } from './study.ts';
 
@@ -124,4 +128,27 @@ test('missing the same card twice records it once', () => {
 test('rating an empty session changes nothing', () => {
   const s = startSession([]);
   assert.equal(rate(s, true, true), s);
+});
+
+test('the same documents ticked in any order share one topics key', () => {
+  assert.equal(topicsKey(['b', 'a']), topicsKey(['a', 'b']));
+  assert.notEqual(topicsKey(['a']), topicsKey(['a', 'b']));
+});
+
+test('saved topic sets round-trip and malformed ones are ignored', () => {
+  const sets = [{ key: 'a|b', topics: ['Pricing', 'Moats'] }];
+  assert.deepEqual(parseTopicSets(JSON.stringify(sets)), sets);
+  assert.deepEqual(parseTopicSets(null), []);
+  assert.deepEqual(parseTopicSets('{nope'), []);
+  assert.deepEqual(parseTopicSets(JSON.stringify([null, { key: '', topics: ['x'] }, { key: 'k', topics: [] }, { key: 'k', topics: [1, ' '] }])), []);
+  assert.deepEqual(parseTopicSets(JSON.stringify([{ key: 'k', topics: ['x', 2, 'y'] }])), [{ key: 'k', topics: ['x', 'y'] }]);
+});
+
+test('adding a topic set replaces the same documents and keeps only the newest', () => {
+  const a = { key: 'a', topics: ['1'] };
+  assert.deepEqual(addTopicSet([a, { key: 'b', topics: ['2'] }], { key: 'b', topics: ['3'] }).map((s) => s.topics[0]), ['3', '1']);
+  const many = Array.from({ length: MAX_TOPIC_SETS }, (_, i) => ({ key: `k${i}`, topics: ['x'] }));
+  const next = addTopicSet(many, { key: 'new', topics: ['y'] });
+  assert.equal(next.length, MAX_TOPIC_SETS);
+  assert.equal(next[0].key, 'new');
 });

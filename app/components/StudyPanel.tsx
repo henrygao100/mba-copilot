@@ -4,15 +4,20 @@ import { Layers, Loader2, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   DECKS_KEY,
+  TOPICS_KEY,
   addDeck,
+  addTopicSet,
   deckTitle,
   parseDecks,
+  parseTopicSets,
   toItems,
+  topicsKey,
   type Deck,
   type Difficulty,
   type StudyItem,
   type StudyKind,
   type StudyResponse,
+  type TopicSet,
 } from '@/lib/study';
 import type { Document } from '../types';
 import FlashcardSession from './FlashcardSession';
@@ -46,6 +51,14 @@ function saveDecks(decks: Deck[]): void {
   }
 }
 
+function saveTopicSets(sets: TopicSet[]): void {
+  try {
+    localStorage.setItem(TOPICS_KEY, JSON.stringify(sets));
+  } catch {
+    // Storage can be unavailable (private mode, quota): the topics still work this visit.
+  }
+}
+
 function newId(): string {
   return `deck_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -58,6 +71,9 @@ export default function StudyPanel({ documents, chatModel, loaded }: Props) {
   const [count, setCount] = useState(10);
   const [difficulty, setDifficulty] = useState<Difficulty>('recall');
   const [topic, setTopic] = useState('');
+  const [topicSets, setTopicSets] = useState<TopicSet[]>([]);
+  const [findingTopics, setFindingTopics] = useState(false);
+  const [topicsError, setTopicsError] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,12 +83,45 @@ export default function StudyPanel({ documents, chatModel, loaded }: Props) {
     try {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setDecks(parseDecks(localStorage.getItem(DECKS_KEY)));
+      setTopicSets(parseTopicSets(localStorage.getItem(TOPICS_KEY)));
     } catch {
       setDecks([]);
     }
   }, []);
 
   const generating = progress !== null;
+  const key = topicsKey(documents.map((d) => d.id));
+  const topics = topicSets.find((set) => set.key === key)?.topics ?? [];
+  // A topic suggested for other documents isn't offered for these.
+  const chosenTopic = topics.includes(topic) ? topic : '';
+
+  const findTopics = async () => {
+    setTopicsError(null);
+    setFindingTopics(true);
+    try {
+      const res = await fetch('/api/backend/study/topics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ document_ids: documents.map((d) => d.id), chat_model: chatModel }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || 'Could not find topics.');
+      }
+      const data: { topics: string[] } = await res.json();
+      if (data.topics.length === 0) {
+        setTopicsError('No topics found in these documents.');
+        return;
+      }
+      const next = addTopicSet(topicSets, { key, topics: data.topics });
+      setTopicSets(next);
+      saveTopicSets(next);
+    } catch (err) {
+      setTopicsError(err instanceof Error ? err.message : 'Could not find topics.');
+    } finally {
+      setFindingTopics(false);
+    }
+  };
 
   const generate = async () => {
     setError(null);
@@ -91,7 +140,7 @@ export default function StudyPanel({ documents, chatModel, loaded }: Props) {
             kind,
             count: Math.min(BATCH, count - items.length),
             difficulty,
-            topic: topic.trim(),
+            topic: chosenTopic,
             exclude: used,
             chat_model: chatModel,
           }),
@@ -124,7 +173,7 @@ export default function StudyPanel({ documents, chatModel, loaded }: Props) {
     const deck: Deck = {
       id: newId(),
       kind,
-      title: deckTitle(kind, topic, documents.map((d) => d.filename), new Date()),
+      title: deckTitle(kind, chosenTopic, documents.map((d) => d.filename), new Date()),
       createdAt: new Date().toISOString(),
       items: kept,
     };
@@ -218,16 +267,43 @@ export default function StudyPanel({ documents, chatModel, loaded }: Props) {
               </label>
             )}
 
-            <label className="block text-sm text-slate-600">
-              Topic (optional)
-              <input
-                type="text"
-                value={topic}
+            <div className="text-sm text-slate-600">
+              <label htmlFor="study-topic">Topic (optional)</label>
+              <select
+                id="study-topic"
+                value={chosenTopic}
                 onChange={(e) => setTopic(e.target.value)}
-                placeholder="Leave empty to cover the whole documents"
-                className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg"
-              />
-            </label>
+                disabled={topics.length === 0}
+                className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">
+                  {topics.length === 0
+                    ? 'Find topics first, or cover the whole documents'
+                    : 'Whole documents (no topic)'}
+                </option>
+                {topics.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={findTopics}
+                disabled={findingTopics || generating || !loaded || documents.length === 0}
+                className="mt-1 text-xs text-columbia-600 hover:underline disabled:opacity-50 disabled:no-underline"
+              >
+                {findingTopics
+                  ? 'Reading your documents…'
+                  : topics.length === 0
+                    ? 'Find topics in these documents'
+                    : 'Find topics again'}
+              </button>
+              {topicsError && (
+                <p role="alert" className="mt-1 text-xs text-red-700">
+                  {topicsError}
+                </p>
+              )}
+            </div>
           </div>
 
           <button

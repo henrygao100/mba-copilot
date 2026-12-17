@@ -157,3 +157,44 @@ export function isDone(session: Session): boolean {
 export function firstTimeRight(session: Session, total: number): number {
   return total - session.missed.length;
 }
+
+/** localStorage key holding topic suggestions, by the documents they were made from. */
+export const TOPICS_KEY = 'mba-copilot:study-topics';
+
+/** Suggestions kept in a browser: saving another drops the oldest. */
+export const MAX_TOPIC_SETS = 20;
+
+export interface TopicSet {
+  /** The documents' IDs, sorted and joined: the same ticks give the same key. */
+  key: string;
+  topics: string[];
+}
+
+export function topicsKey(documentIds: readonly string[]): string {
+  return [...documentIds].sort().join('|');
+}
+
+/** Saved topic suggestions read back from storage; anything malformed is ignored. */
+export function parseTopicSets(raw: string | null): TopicSet[] {
+  let saved: unknown;
+  try {
+    saved = raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(saved)) return [];
+  const sets: TopicSet[] = [];
+  for (const entry of saved) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { key, topics } = entry as Record<string, unknown>;
+    if (typeof key !== 'string' || !key || !Array.isArray(topics)) continue;
+    const names = topics.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+    if (names.length > 0) sets.push({ key, topics: names });
+  }
+  return sets.slice(0, MAX_TOPIC_SETS);
+}
+
+/** The sets with this one first, replacing any for the same documents, and only the newest kept. */
+export function addTopicSet(sets: readonly TopicSet[], set: TopicSet): TopicSet[] {
+  return [set, ...sets.filter((s) => s.key !== set.key)].slice(0, MAX_TOPIC_SETS);
+}
