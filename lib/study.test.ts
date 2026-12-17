@@ -8,6 +8,7 @@ import {
   deckTitle,
   documentsIn,
   scopeName,
+  slideLayout,
   studyFolders,
   firstTimeRight,
   isDone,
@@ -202,4 +203,14 @@ test('adding a topic set replaces the same documents and keeps only the newest',
   const next = addTopicSet(many, { key: 'new', topics: ['y'] });
   assert.equal(next.length, MAX_TOPIC_SETS);
   assert.equal(next[0].key, 'new');
+});
+
+test('a deck of slides opens on a cover, closes on the takeaways, and the rest are body slides', () => {
+  assert.deepEqual([0, 1, 2, 3].map((i) => slideLayout(i, 4)), ['cover', 'body', 'body', 'takeaways']);
+  assert.deepEqual([0, 1, 2].map((i) => slideLayout(i, 3)), ['cover', 'body', 'takeaways']);
+});
+
+test('a deck too short to have a cover and takeaways is all body slides', () => {
+  assert.deepEqual([0, 1].map((i) => slideLayout(i, 2)), ['body', 'body']);
+  assert.equal(slideLayout(0, 1), 'body');
 });

@@ -352,6 +352,7 @@ def _slides_response(**fields: Any) -> tuple[Any, mock.MagicMock, mock.MagicMock
     )
     with (
         mock.patch.object(backend, "study_passages", return_value=PASSAGES) as passages,
+        mock.patch.object(backend, "find_takeaway_passages", return_value=[]),
         mock.patch.object(backend, "get_openai", return_value=model),
     ):
         request = backend.SlidesRequest(document_ids=["doc"], **fields)
@@ -396,3 +397,87 @@ def test_slides_endpoint_hides_failures_behind_a_clean_message() -> None:
             asyncio.run(backend.study_slides(backend.SlidesRequest(document_ids=["doc"])))
     assert err.value.status_code == 500
     assert "secret" not in str(err.value.detail)
+
+
+def _hit(i: int, text: str, score: float, document: str | None = None) -> dict[str, Any]:
+    return {
+        "id": f"d_chunk_{i}",
+        "text": text,
+        "score": score,
+        "filename": "Course/s1.pdf",
+        "document_id": document or f"doc{i}",
+    }
+
+
+def test_the_courses_own_takeaway_slides_are_found_best_match_first() -> None:
+    """Passages with a takeaway heading are kept, closest first, and others are left out."""
+    similar = [
+        _hit(0, "Intro to pricing and costs", 0.9),
+        _hit(1, "Session 4 Takeaways: Pricing", 0.5),
+        _hit(2, "Key points! Good briefs give context", 0.7),
+        _hit(3, "   ", 0.99),
+        _hit(4, "The bottom line: cut costs", 0.4),
+    ]
+    with (
+        mock.patch.object(backend, "generate_embedding", return_value=[0.0]) as embed,
+        mock.patch.object(backend, "query_similar", return_value=similar) as query,
+    ):
+        found = backend.find_takeaway_passages(["d"], topic=" Pricing ")
+    assert [p["id"] for p in found] == ["d_chunk_2", "d_chunk_1", "d_chunk_4"]
+    assert embed.call_args.args[0] == "Takeaways: Pricing. Key points."
+    assert query.call_args.kwargs["document_ids"] == ["d"]
+
+
+def test_at_most_six_takeaway_slides_are_used() -> None:
+    """Only the closest few takeaway slides go to the model."""
+    similar = [_hit(i, f"Takeaways {i}", 1 - i / 100, f"d{i}") for i in range(10)]
+    with (
+        mock.patch.object(backend, "generate_embedding", return_value=[0.0]),
+        mock.patch.object(backend, "query_similar", return_value=similar),
+    ):
+        found = backend.find_takeaway_passages(["d"])
+    assert len(found) == backend.STUDY_TAKEAWAY_PASSAGES
+
+
+def test_takeaway_slides_are_marked_for_the_model() -> None:
+    """Only the passages named as takeaway slides carry the marker."""
+    messages = backend.build_slides_messages(
+        PASSAGES, slides=6, subject="s", takeaway_ids={"doc_chunk_1"}
+    )
+    content = messages[1]["content"]
+    assert "[Excerpt 1]" in content
+    assert "[Excerpt 2 (course takeaway slide)]" in content
+    assert "course takeaway slide" in messages[0]["content"]
+
+
+def test_slides_endpoint_puts_takeaway_slides_first_without_repeating_them() -> None:
+    """The model reads the takeaway slides first, then the other passages once each."""
+    model = mock.MagicMock()
+    model.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=_slides()))]
+    )
+    with (
+        mock.patch.object(backend, "study_passages", return_value=PASSAGES),
+        mock.patch.object(backend, "find_takeaway_passages", return_value=[PASSAGES[1]]),
+        mock.patch.object(backend, "get_openai", return_value=model),
+    ):
+        response = asyncio.run(backend.study_slides(backend.SlidesRequest(document_ids=["doc"])))
+    assert response.passage_ids == ["doc_chunk_1", "doc_chunk_0"]
+    prompt = model.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    assert "[Excerpt 1 (course takeaway slide)]" in prompt
+    assert prompt.count("durable") == 1
+
+
+def test_takeaway_slides_come_from_different_documents() -> None:
+    """Only the best takeaway slide of each document is used."""
+    similar = [
+        _hit(0, "Takeaways: one", 0.9, "a"),
+        _hit(1, "Takeaways: two", 0.8, "a"),
+        _hit(2, "Takeaways: three", 0.7, "b"),
+    ]
+    with (
+        mock.patch.object(backend, "generate_embedding", return_value=[0.0]),
+        mock.patch.object(backend, "query_similar", return_value=similar),
+    ):
+        found = backend.find_takeaway_passages(["a", "b"])
+    assert [p["id"] for p in found] == ["d_chunk_0", "d_chunk_2"]

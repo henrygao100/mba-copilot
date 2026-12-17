@@ -240,3 +240,13 @@ export function parseTopicSets(raw: string | null): TopicSet[] {
 export function addTopicSet(sets: readonly TopicSet[], set: TopicSet): TopicSet[] {
   return [set, ...sets.filter((s) => s.key !== set.key)].slice(0, MAX_TOPIC_SETS);
 }
+
+export type SlideLayout = 'cover' | 'body' | 'takeaways';
+
+/** Which layout a slide gets: the first is the cover, the last the takeaways, the rest are body slides. */
+export function slideLayout(index: number, total: number): SlideLayout {
+  if (total < 3) return 'body';
+  if (index === 0) return 'cover';
+  if (index === total - 1) return 'takeaways';
+  return 'body';
+}
