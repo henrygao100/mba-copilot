@@ -1,0 +1,159 @@
+/**
+ * Flashcards and practice questions: the saved decks and a study session's bookkeeping.
+ * Free of React and Next.js imports so `node --test` runs it directly.
+ */
+
+/** localStorage key holding this browser's saved decks. */
+export const DECKS_KEY = 'mba-copilot:study-decks';
+
+/** Decks kept in a browser: saving another drops the oldest. */
+export const MAX_DECKS = 20;
+
+export type StudyKind = 'flashcards' | 'questions';
+export type Difficulty = 'recall' | 'application' | 'case';
+
+/** One flashcard (front and back) or one open-ended question (question and model answer). */
+export interface StudyItem {
+  prompt: string;
+  answer: string;
+  /** The sentence from the document that backs the answer. */
+  quote: string;
+  filename: string;
+  passageId: string;
+}
+
+export interface Deck {
+  id: string;
+  kind: StudyKind;
+  title: string;
+  createdAt: string;
+  items: StudyItem[];
+}
+
+/** A batch from POST /study/generate: cards use front/back, questions use question/answer. */
+export interface StudyResponse {
+  items: Record<string, unknown>[];
+  passage_ids: string[];
+  exhausted?: boolean;
+}
+
+const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+/** The items of an API batch in one shape; anything missing a field is left out. */
+export function toItems(kind: StudyKind, raw: readonly Record<string, unknown>[]): StudyItem[] {
+  const [promptKey, answerKey] = kind === 'flashcards' ? ['front', 'back'] : ['question', 'answer'];
+  const items: StudyItem[] = [];
+  for (const entry of raw) {
+    const item = {
+      prompt: text(entry[promptKey]),
+      answer: text(entry[answerKey]),
+      quote: text(entry.quote),
+      filename: text(entry.filename),
+      passageId: text(entry.passage_id),
+    };
+    if (item.prompt && item.answer) items.push(item);
+  }
+  return items;
+}
+
+/** Saved decks read back from storage; anything malformed is ignored. */
+export function parseDecks(raw: string | null): Deck[] {
+  let saved: unknown;
+  try {
+    saved = raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(saved)) return [];
+  const decks: Deck[] = [];
+  for (const entry of saved) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { id, kind, title, createdAt, items } = entry as Record<string, unknown>;
+    if (typeof id !== 'string' || !id) continue;
+    if (kind !== 'flashcards' && kind !== 'questions') continue;
+    if (typeof title !== 'string' || typeof createdAt !== 'string' || !Array.isArray(items)) continue;
+    const kept: StudyItem[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const { prompt, answer, quote, filename, passageId } = item as Record<string, unknown>;
+      if (typeof prompt !== 'string' || !prompt || typeof answer !== 'string' || !answer) continue;
+      kept.push({
+        prompt,
+        answer,
+        quote: typeof quote === 'string' ? quote : '',
+        filename: typeof filename === 'string' ? filename : '',
+        passageId: typeof passageId === 'string' ? passageId : '',
+      });
+    }
+    if (kept.length > 0) decks.push({ id, kind, title, createdAt, items: kept });
+  }
+  return decks.slice(0, MAX_DECKS);
+}
+
+/** The decks with this one first, and only the newest MAX_DECKS kept. */
+export function addDeck(decks: readonly Deck[], deck: Deck): Deck[] {
+  return [deck, ...decks.filter((d) => d.id !== deck.id)].slice(0, MAX_DECKS);
+}
+
+/** A deck's title: what it covers and when it was made. */
+export function deckTitle(kind: StudyKind, topic: string, documentNames: readonly string[], when: Date): string {
+  const what = topic.trim() || (documentNames.length === 1 ? documentNames[0] : `${documentNames.length} documents`);
+  const date = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return `${kind === 'flashcards' ? 'Flashcards' : 'Questions'}: ${what} (${date})`;
+}
+
+/** Where a study session stands. `queue` holds the item numbers still to do, first one next. */
+export interface Session {
+  queue: number[];
+  /** Items the student rated "Got it" at least once. */
+  got: number[];
+  /** Items the student ever rated "Again" or "Missed", even if they later got them. */
+  missed: number[];
+}
+
+/** A session over these item numbers, in this order. */
+export function startSession(order: readonly number[]): Session {
+  return { queue: [...order], got: [], missed: [] };
+}
+
+/** `count` item numbers in a random order. */
+export function shuffled(count: number, random: () => number = Math.random): number[] {
+  const order = Array.from({ length: count }, (_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
+/** How far into the queue a card rated "Again" comes back: soon, but not straight away. */
+export const AGAIN_GAP = 3;
+
+/**
+ * Rate the item at the front of the queue. A good rating removes it. A poor one records it as
+ * missed and, when `repeat` is set (flashcards), brings it back a few cards later.
+ */
+export function rate(session: Session, good: boolean, repeat: boolean): Session {
+  const [current, ...rest] = session.queue;
+  if (current === undefined) return session;
+  if (good) {
+    return {
+      ...session,
+      queue: rest,
+      got: session.got.includes(current) ? session.got : [...session.got, current],
+    };
+  }
+  const missed = session.missed.includes(current) ? session.missed : [...session.missed, current];
+  if (!repeat) return { ...session, queue: rest, missed };
+  const at = Math.min(AGAIN_GAP, rest.length);
+  return { ...session, queue: [...rest.slice(0, at), current, ...rest.slice(at)], missed };
+}
+
+export function isDone(session: Session): boolean {
+  return session.queue.length === 0;
+}
+
+/** Items first rated well, out of `total`. */
+export function firstTimeRight(session: Session, total: number): number {
+  return total - session.missed.length;
+}

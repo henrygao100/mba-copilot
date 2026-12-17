@@ -1,0 +1,288 @@
+'use client';
+
+import { Layers, Loader2, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  DECKS_KEY,
+  addDeck,
+  deckTitle,
+  parseDecks,
+  toItems,
+  type Deck,
+  type Difficulty,
+  type StudyItem,
+  type StudyKind,
+  type StudyResponse,
+} from '@/lib/study';
+import type { Document } from '../types';
+import FlashcardSession from './FlashcardSession';
+import QuizSession from './QuizSession';
+
+interface Props {
+  /** The ticked documents: what new decks are written from. */
+  documents: Document[];
+  chatModel: string;
+  loaded: boolean;
+}
+
+// Items asked for per request. The backend caps a request at 10; a few short calls keep each
+// well inside Vercel's time limit, and the student sees progress between them.
+const BATCH = 10;
+const MAX_REQUESTS = 6;
+
+const COUNTS = [5, 10, 20];
+
+const DIFFICULTIES: { value: Difficulty; label: string }[] = [
+  { value: 'recall', label: 'Recall: definitions and frameworks' },
+  { value: 'application', label: 'Application: use an idea in a situation' },
+  { value: 'case', label: 'Case-style: a decision or problem' },
+];
+
+function saveDecks(decks: Deck[]): void {
+  try {
+    localStorage.setItem(DECKS_KEY, JSON.stringify(decks));
+  } catch {
+    // Storage can be unavailable (private mode, quota): the deck still works this visit.
+  }
+}
+
+function newId(): string {
+  return `deck_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Flashcards and practice questions, written from the ticked documents and saved in this browser. */
+export default function StudyPanel({ documents, chatModel, loaded }: Props) {
+  const [decks, setDecks] = useState<Deck[]>([]);
+  const [active, setActive] = useState<Deck | null>(null);
+  const [kind, setKind] = useState<StudyKind>('flashcards');
+  const [count, setCount] = useState(10);
+  const [difficulty, setDifficulty] = useState<Difficulty>('recall');
+  const [topic, setTopic] = useState('');
+  const [progress, setProgress] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    // localStorage only exists in the browser, so it can't seed the initial
+    // (server-rendered) state; syncing it in once after mount is intended.
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setDecks(parseDecks(localStorage.getItem(DECKS_KEY)));
+    } catch {
+      setDecks([]);
+    }
+  }, []);
+
+  const generating = progress !== null;
+
+  const generate = async () => {
+    setError(null);
+    const items: StudyItem[] = [];
+    const used: string[] = [];
+    let failure: string | null = null;
+
+    for (let request = 0; request < MAX_REQUESTS && items.length < count; request++) {
+      setProgress(`Writing ${kind === 'flashcards' ? 'flashcards' : 'questions'}… ${items.length} of ${count}`);
+      try {
+        const res = await fetch('/api/backend/study/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            document_ids: documents.map((d) => d.id),
+            kind,
+            count: Math.min(BATCH, count - items.length),
+            difficulty,
+            topic: topic.trim(),
+            exclude: used,
+            chat_model: chatModel,
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.detail || 'Could not write study material.');
+        }
+        const data: StudyResponse = await res.json();
+        items.push(...toItems(kind, data.items));
+        used.push(...data.passage_ids);
+        if (data.exhausted) break;
+      } catch (err) {
+        failure = err instanceof Error ? err.message : 'Could not write study material.';
+        break;
+      }
+    }
+    setProgress(null);
+
+    const kept = items.slice(0, count);
+    if (kept.length === 0) {
+      setError(
+        failure ??
+          'Nothing could be written from these documents. Try other documents, or a different topic.',
+      );
+      return;
+    }
+    if (failure) setError(`${failure} Kept the ${kept.length} written so far.`);
+
+    const deck: Deck = {
+      id: newId(),
+      kind,
+      title: deckTitle(kind, topic, documents.map((d) => d.filename), new Date()),
+      createdAt: new Date().toISOString(),
+      items: kept,
+    };
+    const next = addDeck(decks, deck);
+    setDecks(next);
+    saveDecks(next);
+    setActive(deck);
+  };
+
+  const removeDeck = (deck: Deck) => {
+    if (!confirm(`Delete "${deck.title}"? You can write a new one from your documents any time.`)) return;
+    const next = decks.filter((d) => d.id !== deck.id);
+    setDecks(next);
+    saveDecks(next);
+  };
+
+  if (active) {
+    const Session = active.kind === 'flashcards' ? FlashcardSession : QuizSession;
+    return (
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <Session deck={active} onExit={() => setActive(null)} />
+      </div>
+    );
+  }
+
+  const noDocuments = loaded && documents.length === 0;
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="max-w-2xl mx-auto space-y-8">
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-800 mb-1">Make something to study</h2>
+          <p className="text-sm text-slate-500 mb-4">
+            Written from the documents ticked in the sidebar ({documents.length} ticked). Every
+            card or question names the document and the sentence it comes from. This uses your AI
+            key&apos;s credit.
+          </p>
+
+          <div className="grid grid-cols-2 gap-2 mb-4">
+            {(
+              [
+                ['flashcards', 'Flashcards'],
+                ['questions', 'Practice questions'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                onClick={() => setKind(value)}
+                aria-pressed={kind === value}
+                className={`px-3 py-2 rounded-lg border text-sm ${
+                  kind === value
+                    ? 'border-columbia-500 bg-columbia-50 text-columbia-700'
+                    : 'border-slate-300 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-3">
+            <label className="block text-sm text-slate-600">
+              How many
+              <select
+                value={count}
+                onChange={(e) => setCount(Number(e.target.value))}
+                className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                {COUNTS.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {kind === 'questions' && (
+              <label className="block text-sm text-slate-600">
+                Style
+                <select
+                  value={difficulty}
+                  onChange={(e) => setDifficulty(e.target.value as Difficulty)}
+                  className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  {DIFFICULTIES.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label className="block text-sm text-slate-600">
+              Topic (optional)
+              <input
+                type="text"
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
+                placeholder="Leave empty to cover the whole documents"
+                className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
+            </label>
+          </div>
+
+          <button
+            onClick={generate}
+            disabled={generating || !loaded || documents.length === 0}
+            className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-3 bg-columbia-600 text-white rounded-xl hover:bg-columbia-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {generating && <Loader2 className="w-4 h-4 animate-spin" />}
+            {progress ?? 'Generate'}
+          </button>
+          {noDocuments && (
+            <p className="mt-2 text-sm text-amber-800">
+              Tick at least one document in the sidebar first.
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="mt-2 text-sm text-red-700">
+              {error}
+            </p>
+          )}
+        </section>
+
+        <section>
+          <h2 className="text-lg font-semibold text-slate-800 mb-3">My decks</h2>
+          {decks.length === 0 ? (
+            <p className="text-sm text-slate-500">
+              Nothing saved yet. Decks are kept in this browser only.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {decks.map((deck) => (
+                <li
+                  key={deck.id}
+                  className="flex items-center gap-3 bg-white border border-slate-200 rounded-lg px-4 py-3"
+                >
+                  <Layers className="w-4 h-4 text-columbia-500 flex-shrink-0" />
+                  <button onClick={() => setActive(deck)} className="flex-1 text-left min-w-0">
+                    <span className="block text-sm font-medium text-slate-800 truncate">
+                      {deck.title}
+                    </span>
+                    <span className="block text-xs text-slate-500">{deck.items.length} items</span>
+                  </button>
+                  <button
+                    onClick={() => removeDeck(deck)}
+                    title="Delete deck"
+                    className="p-1 text-slate-400 hover:text-red-600"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

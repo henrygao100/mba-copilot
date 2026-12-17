@@ -20,6 +20,7 @@ import DocumentTree from './components/DocumentTree';
 import PasswordGate from './components/PasswordGate';
 import SetupDiagnostics from './components/SetupDiagnostics';
 import SettingsModal, { loadSettings } from './components/SettingsModal';
+import StudyPanel from './components/StudyPanel';
 import type {
   ChatResponse,
   ChatSettings,
@@ -139,6 +140,7 @@ export default function Home() {
   const [isResizing, setIsResizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [view, setView] = useState<'chat' | 'study'>('chat');
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_SETTINGS);
   const [expandedSources, setExpandedSources] = useState<Set<number>>(new Set());
@@ -899,10 +901,31 @@ export default function Home() {
                 )}
               </div>
             </div>
+            <div className="flex rounded-lg border border-slate-200 p-0.5 text-sm" role="tablist">
+              {(
+                [
+                  ['chat', 'Chat'],
+                  ['study', 'Study'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  role="tab"
+                  aria-selected={view === value}
+                  onClick={() => setView(value)}
+                  className={`px-3 py-1 rounded-md transition-colors ${
+                    view === value ? 'bg-columbia-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button
               onClick={handleNewChat}
               className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
               title="New Chat"
+              hidden={view !== 'chat'}
             >
               <MessageSquarePlus className="w-5 h-5 text-slate-600" />
             </button>
@@ -915,8 +938,16 @@ export default function Home() {
             </button>
           </header>
 
+          {view === 'study' && (
+            <StudyPanel
+              documents={documents.filter((d) => selectedDocIds.includes(d.id))}
+              chatModel={settings.chat_model}
+              loaded={documentsLoaded}
+            />
+          )}
+
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className={`flex-1 overflow-y-auto p-4 sm:p-6 ${view === 'chat' ? '' : 'hidden'}`}>
             {messages.length === 0 ? (
               <div className="max-w-2xl mx-auto text-center py-8 sm:py-12">
                 <Sparkles className="w-12 h-12 mx-auto mb-4 text-columbia-500" />
@@ -1029,7 +1060,7 @@ export default function Home() {
           </div>
 
           {/* Input */}
-          <div className="border-t border-slate-200 bg-white p-4">
+          <div className={`border-t border-slate-200 bg-white p-4 ${view === 'chat' ? '' : 'hidden'}`}>
             <form onSubmit={handleSubmit} className="max-w-3xl mx-auto flex gap-3">
               <input
                 type="text"
